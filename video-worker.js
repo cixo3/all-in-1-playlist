@@ -12,6 +12,49 @@ const fixed=n=>u32(n*65536);
 const matrix=cat(fixed(1),zero(12),fixed(1),zero(12),u32(0x40000000));
 const lang=u16(0x55c4);
 const descriptor=(tag,data)=>{let n=data.length,a=[n&127];while((n>>=7))a.unshift((n&127)|128);return cat(bytes(tag,...a),data);};
+// Some WebKit AAC encoders return an MPEG-4 ES_Descriptor instead of the
+// raw AudioSpecificConfig. Extract its DecoderSpecificInfo before muxing.
+function aacSpecificConfig(description){
+ const data=new Uint8Array(description);
+ const error=()=>Error("AAC 오디오 설정을 읽지 못했어요. 브라우저를 최신 버전으로 업데이트해 주세요.");
+ function read(pos,limit){
+  if(pos>=limit)throw error();
+  const tag=data[pos++];let length=0,complete=false;
+  for(let i=0;i<4;i++){
+   if(pos>=limit)throw error();
+   const b=data[pos++];length=length*128+(b&127);
+   if(!(b&128)){complete=true;break;}
+  }
+  if(!complete||pos+length>limit)throw error();
+  return {tag,start:pos,end:pos+length};
+ }
+ function find(tag,start,end){
+  for(let pos=start;pos<end;){
+   const d=read(pos,end);if(d.tag===tag)return d;pos=d.end;
+  }
+  throw error();
+ }
+ let asc=data;
+ if(data[0]===3||data[0]===4){
+  let decoder;
+  if(data[0]===3){
+   const es=read(0,data.length);let p=es.start+3;
+   if(p>es.end)throw error();
+   const flags=data[es.start+2];
+   if(flags&128)p+=2;
+   if(flags&64){if(p>=es.end)throw error();p+=1+data[p];}
+   if(flags&32)p+=2;
+   decoder=find(4,p,es.end);
+  }else decoder=read(0,data.length);
+  if(decoder.start+13>decoder.end)throw error();
+  const specific=find(5,decoder.start+13,decoder.end);
+  asc=data.slice(specific.start,specific.end);
+ }
+ // The exporter requests AAC-LC, 48 kHz, 2 channels. Reject invalid
+ // metadata rather than writing a silently unplayable MP4 audio track.
+ if(asc.length<2||(asc[0]>>3)!==2||(((asc[0]&7)<<1)|(asc[1]>>7))!==3||((asc[1]>>3)&15)!==2)throw error();
+ return asc.slice();
+}
 function esds(asc){return full("esds",0,0,descriptor(3,cat(u16(1),bytes(0),descriptor(4,cat(bytes(0x40,0x15),u24(0),u32(192000),u32(192000),descriptor(5,asc))),descriptor(6,bytes(2)))));}
 function stts(durations){const runs=[];for(const d of durations){const last=runs[runs.length-1];if(last&&last[1]===d)last[0]++;else runs.push([1,d]);}return full("stts",0,0,u32(runs.length),runs.map(x=>cat(u32(x[0]),u32(x[1]))));}
 function mp4Mux(video,audio,width,height,pcm){
@@ -59,7 +102,7 @@ function webmMux(video,audio,width,height,pcm){
 }
 let video,audio,ve,ae,format,width,height,c,ctx,pcm=0,nextFrame=0,estimate=1,failed=null,lastProgress=0;
 const report=(type,data={})=>postMessage({type,...data});
-function output(track,chunk,meta){if(meta?.decoderConfig?.description){const desc=new Uint8Array(meta.decoderConfig.description);if(track.config&&format==="mp4"&&track.config.some((x,i)=>x!==desc[i])){failed=Error("인코더 설정이 변경되었어요.");return;}track.config=desc.slice();}
+function output(track,chunk,meta){if(meta?.decoderConfig?.description){let desc;try{desc=track===audio&&format==="mp4"?aacSpecificConfig(meta.decoderConfig.description):new Uint8Array(meta.decoderConfig.description);}catch(e){failed=e;return;}if(track.config&&format==="mp4"&&(track.config.length!==desc.length||track.config.some((x,i)=>x!==desc[i]))){failed=Error("인코더 설정이 변경되었어요.");return;}track.config=desc.slice();}
  const data=new Uint8Array(chunk.byteLength);chunk.copyTo(data);track.samples.push({data,ts:chunk.timestamp,key:chunk.type==="key"});}
 function check(){if(failed)throw failed;}
 async function drain(encoder,max){while(encoder.encodeQueueSize>max){check();await new Promise(resolve=>{const done=()=>{encoder.removeEventListener("dequeue",done);clearTimeout(timer);resolve();};const timer=setTimeout(done,100);encoder.addEventListener("dequeue",done,{once:true});});}check();}

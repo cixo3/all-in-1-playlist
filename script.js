@@ -628,7 +628,7 @@ async function probeVideoFormats(){
  checkingFormats=(async()=>{
   if(!window.Worker||!window.VideoEncoder||!window.AudioEncoder||!window.OffscreenCanvas||!window.OfflineAudioContext)return;
   for(const [format,codecs,acodec] of [["mp4",["avc1.420028","avc1.4d0028"],"mp4a.40.2"],["webm",["vp8"],"opus"]]){
-   const audioConfig={codec:acodec,sampleRate:48000,numberOfChannels:2,bitrate:192000};
+   const audioConfig={codec:acodec,sampleRate:48000,numberOfChannels:2,bitrate:192000,...(format==="mp4"?{aac:{format:"aac"}}:{})};
    try{if(!(await AudioEncoder.isConfigSupported(audioConfig)).supported)continue;
     for(const codec of codecs){
      const videoConfig={codec,width:canvas.width,height:canvas.height,bitrate:2500000,framerate:24,latencyMode:"realtime",...(format==="mp4"?{avc:{format:"avc"}}:{})};
@@ -693,7 +693,7 @@ $("video").onclick=async()=>{
   await assetsReady;await prepareFonts();if(current.cancelled)return;
   if(total()>3600+.1)throw Error("한 번에 최대 60분까지 저장할 수 있어요.");
   const estimate=total()||1,decoder=new OfflineAudioContext(2,1,48000);
-  worker=new Worker("./video-worker.js?v=offline-mp3-new");let index=0,actual=0;
+  worker=new Worker("./video-worker.js?v=mobile-aac-fix");let index=0,actual=0;
   const blob=await new Promise((resolve,reject)=>{
    current.stop=()=>{worker.terminate();reject(Error("취소됨"));};
    worker.onerror=e=>reject(Error(e.message||"영상 처리기를 실행하지 못했어요."));
